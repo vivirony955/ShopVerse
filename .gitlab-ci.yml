@@ -211,23 +211,22 @@ unit:
       paths:
         - packages/sdk/node_modules/
       policy: pull-push
+    # GitLab allows at most 4 caches per job (5 made the whole file invalid:
+    # "jobs:unit:caches config no more than 4 caches can be created").
+    # cli + scaffolder share one entry; a key may hash up to 2 lock files.
     - key:
         files:
           - packages/cli/package-lock.json
+          - packages/create-shopverse-plugin/package-lock.json
       paths:
         - packages/cli/node_modules/
+        - packages/create-shopverse-plugin/node_modules/
       policy: pull-push
     - key:
         files:
           - packages/eslint-plugin-shopverse/package-lock.json
       paths:
         - packages/eslint-plugin-shopverse/node_modules/
-      policy: pull-push
-    - key:
-        files:
-          - packages/create-shopverse-plugin/package-lock.json
-      paths:
-        - packages/create-shopverse-plugin/node_modules/
       policy: pull-push
   before_script:
     # Shared: build packages/sdk + install backend deps.
