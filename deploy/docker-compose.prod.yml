@@ -1,0 +1,77 @@
+# Single-server production override for a 2 GB Lightsail instance.
+#
+# Layered on top of the root docker-compose.yml:
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml --env-file .env up -d
+#
+# What this changes vs the base file:
+#   - Adds Caddy (automatic HTTPS) as the only public entrypoint (80/443).
+#   - Backend/frontend ports are no longer published on the host.
+#   - Memory caps sized for 2 GB RAM + 2 GB swap (see deploy/README.md).
+#   - Postgres tuned small; Prisma pool lowered to match.
+
+services:
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: shopverse-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:-elxinest.com}
+    depends_on:
+      - frontend
+      - backend
+    mem_limit: 64m
+    networks:
+      - shopverse
+
+  postgres:
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=40
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - effective_cache_size=512MB
+    mem_limit: 384m
+
+  redis:
+    # BullMQ requires noeviction (allkeys-lru can silently drop queued jobs).
+    command: redis-server --maxmemory 128mb --maxmemory-policy noeviction --save ""
+    mem_limit: 160m
+
+  backend:
+    build: !reset null
+    ports: !reset []
+    environment:
+      # main.ts defaults to 4000; healthcheck, Caddy and BACKEND_INTERNAL_URL expect 3001.
+      PORT: "3001"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-shopverse}?connection_limit=10
+      NODE_OPTIONS: --max-old-space-size=640
+    # Health endpoint lives under the global /api prefix (base file probes /health → 404).
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/api/health || exit 1"]
+    mem_limit: 768m
+
+  frontend:
+    build: !reset null
+    ports: !reset []
+    environment:
+      NODE_OPTIONS: --max-old-space-size=384
+    mem_limit: 512m
+
+volumes:
+  caddy_data:
+  caddy_config:
