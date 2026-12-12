@@ -149,6 +149,13 @@ export class InvariantValidatorService {
           // in the result set when the order didn't match (REFUNDED, CANCELLED),
           // so SUM counted items from ALL orders. CASE WHEN ensures only items
           // from active-status orders are summed.
+          //
+          // Reserve-holding statuses = PRE_SHIPMENT_STATUSES (orders.service.ts)
+          // + CANCELLING (refund in flight, reserve not yet released).
+          // SHIPPED is excluded: commitShipment() decrements reserved on ship
+          // (FINAL §9.4 R-001). Every literal MUST be a real OrderStatus value —
+          // Postgres rejects the whole query otherwise (the old list had
+          // 'PACKED', so this check never ran). Guarded by the spec.
           const ordDrift = await this.prisma.$queryRaw<
             {
               variantId: number;
@@ -158,7 +165,7 @@ export class InvariantValidatorService {
           >`
         SELECT v.id AS "variantId", v."reservedStock" AS "cacheReserved",
                COALESCE(SUM(
-                 CASE WHEN o."status" IN ('PENDING','CONFIRMED','PROCESSING','PACKED','SHIPPED')
+                 CASE WHEN o."status" IN ('PENDING','CONFIRMED','PROCESSING','CANCELLING')
                       THEN oi."quantity" ELSE 0 END
                ), 0)::int AS "activeOrderQty"
         FROM "Variant" v
@@ -166,7 +173,7 @@ export class InvariantValidatorService {
         LEFT JOIN "Order" o ON o.id = oi."orderId"
         GROUP BY v.id
         HAVING v."reservedStock" < COALESCE(SUM(
-                 CASE WHEN o."status" IN ('PENDING','CONFIRMED','PROCESSING','PACKED','SHIPPED')
+                 CASE WHEN o."status" IN ('PENDING','CONFIRMED','PROCESSING','CANCELLING')
                       THEN oi."quantity" ELSE 0 END
                ), 0)::int
       `;
