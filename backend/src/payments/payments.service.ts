@@ -17,8 +17,21 @@ import { LoyaltyService } from '../loyalty/loyalty.service';
 import { EventBus } from '../common/event-bus.service';
 import { HookRunner } from '../common/hook-runner.service';
 import { PluginStrategyRegistry } from '../common/plugin-strategy.registry';
+import { InventoryService } from '../inventory/inventory.service';
 import type { ReadOnlyOrder, ReadOnlyPaymentIntent } from '@shopverse/sdk';
 import Stripe from 'stripe';
+
+/**
+ * Order statuses in which the order's stock reservation is still held
+ * (PRE_SHIPMENT_STATUSES in orders.service.ts + CANCELLING). Must match the
+ * I-2 validator's list in invariant-validator.service.ts.
+ */
+const RESERVE_HOLDING_STATUSES: OrderStatus[] = [
+  OrderStatus.PENDING,
+  OrderStatus.CONFIRMED,
+  OrderStatus.PROCESSING,
+  OrderStatus.CANCELLING,
+];
 
 @Injectable()
 export class PaymentsService {
@@ -35,6 +48,7 @@ export class PaymentsService {
     private readonly eventBus: EventBus,
     private readonly hookRunner: HookRunner,
     private readonly strategies: PluginStrategyRegistry,
+    private readonly inventoryService: InventoryService,
   ) {
     const stripeKey = process.env.STRIPE_SECRET_KEY;
     if (!stripeKey) {
@@ -549,10 +563,49 @@ export class PaymentsService {
         });
         for (const order of orders) {
           const updated = await this.prisma.$transaction(async (tx) => {
-            const res = await tx.order.updateMany({
-              where: { id: order.id, paymentStatus: { not: 'REFUNDED' } },
-              data: { paymentStatus: 'REFUNDED', status: OrderStatus.REFUNDED },
+            const refundedData = {
+              paymentStatus: 'REFUNDED' as const,
+              status: OrderStatus.REFUNDED,
+            };
+            // I-2: an order refunded before it ships still holds its stock
+            // reservation; release it in the SAME transaction as the REFUNDED
+            // transition. The reserve is held only while the order is in a
+            // reserve-holding status AND has never shipped (commitShipment()
+            // consumes the reserve on ship and writes a SHIPPED TrackingEvent;
+            // CANCELLING can be entered from SHIPPED/DELIVERED too). Folding
+            // that predicate into the conditional update makes the decision
+            // atomic: a concurrent ship or cancel (which releases itself)
+            // makes this branch match 0 rows, so we never double-release.
+            const heldRes = await tx.order.updateMany({
+              where: {
+                id: order.id,
+                paymentStatus: { not: 'REFUNDED' },
+                status: { in: RESERVE_HOLDING_STATUSES },
+                trackingEvents: { none: { status: OrderStatus.SHIPPED } },
+              },
+              data: refundedData,
             });
+            let res = heldRes;
+            if (heldRes.count === 1) {
+              const items = await tx.orderItem.findMany({
+                where: { orderId: order.id, cancelledAt: null },
+                select: { variantId: true, quantity: true },
+              });
+              for (const item of items) {
+                await this.inventoryService.release(
+                  tx,
+                  item.variantId,
+                  item.quantity,
+                );
+              }
+            } else {
+              // Shipped / delivered / already-cancelled order: no reserve to
+              // release (consumed on ship, or released on cancel).
+              res = await tx.order.updateMany({
+                where: { id: order.id, paymentStatus: { not: 'REFUNDED' } },
+                data: refundedData,
+              });
+            }
             if (res.count === 1) {
               await tx.paymentReconciliation.updateMany({
                 where: { orderId: order.id },

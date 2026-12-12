@@ -21,6 +21,7 @@ import { LoyaltyService } from '../loyalty/loyalty.service';
 import { EventBus } from '../common/event-bus.service';
 import { HookRunner } from '../common/hook-runner.service';
 import { PluginStrategyRegistry } from '../common/plugin-strategy.registry';
+import { InventoryService } from '../inventory/inventory.service';
 import { createPrismaMock, MockPrisma } from '../test-utils/prisma.mock';
 
 describe('PaymentsService', () => {
@@ -63,6 +64,9 @@ describe('PaymentsService', () => {
   const mockStrategies = {
     getSingle: jest.fn().mockReturnValue(null),
   };
+  const mockInventoryService = {
+    release: jest.fn().mockResolvedValue(undefined),
+  };
 
   beforeEach(async () => {
     process.env.STRIPE_SECRET_KEY = 'sk_test_mock';
@@ -94,6 +98,7 @@ describe('PaymentsService', () => {
         { provide: EventBus, useValue: mockEventBus },
         { provide: HookRunner, useValue: mockHookRunner },
         { provide: PluginStrategyRegistry, useValue: mockStrategies },
+        { provide: InventoryService, useValue: mockInventoryService },
       ],
     }).compile();
 
@@ -238,9 +243,103 @@ describe('PaymentsService', () => {
         { id: 5, paymentStatus: 'PAID' },
       ]);
       prisma.order.updateMany.mockResolvedValue({ count: 1 });
+      prisma.orderItem.findMany.mockResolvedValue([]);
       prisma.paymentReconciliation.updateMany.mockResolvedValue({ count: 1 });
       await service.handleWebhook(rawBody, signature);
       expect(prisma.order.updateMany).toHaveBeenCalled();
+    });
+
+    // ── I-2: refund must release the stock reservation iff it is still held ──
+    describe('charge.refunded stock release (I-2)', () => {
+      const refundEvent = {
+        type: 'charge.refunded',
+        data: { object: { payment_intent: 'pi_r1', amount_refunded: 50000 } },
+      };
+      const REFUNDED = { paymentStatus: 'REFUNDED', status: 'REFUNDED' };
+
+      beforeEach(() => {
+        mockStripeInstance.webhooks.constructEvent.mockReturnValue(refundEvent);
+        prisma.order.findMany.mockResolvedValue([
+          { id: 7, userId: 3, paymentStatus: 'PAID' },
+        ]);
+        prisma.paymentReconciliation.updateMany.mockResolvedValue({
+          count: 1,
+        });
+      });
+
+      it('pre-shipment refund: transitions with a held-reserve guard and releases every active item', async () => {
+        prisma.order.updateMany.mockResolvedValueOnce({ count: 1 });
+        prisma.orderItem.findMany.mockResolvedValue([
+          { variantId: 11, quantity: 2 },
+          { variantId: 12, quantity: 1 },
+        ]);
+
+        await service.handleWebhook(rawBody, signature);
+
+        expect(prisma.order.updateMany).toHaveBeenCalledTimes(1);
+        expect(prisma.order.updateMany).toHaveBeenCalledWith({
+          where: {
+            id: 7,
+            paymentStatus: { not: 'REFUNDED' },
+            status: {
+              in: ['PENDING', 'CONFIRMED', 'PROCESSING', 'CANCELLING'],
+            },
+            trackingEvents: { none: { status: 'SHIPPED' } },
+          },
+          data: REFUNDED,
+        });
+        // cancelled items were already released on cancel → excluded
+        expect(prisma.orderItem.findMany).toHaveBeenCalledWith({
+          where: { orderId: 7, cancelledAt: null },
+          select: { variantId: true, quantity: true },
+        });
+        expect(mockInventoryService.release).toHaveBeenCalledTimes(2);
+        expect(mockInventoryService.release).toHaveBeenCalledWith(
+          expect.anything(),
+          11,
+          2,
+        );
+        expect(mockInventoryService.release).toHaveBeenCalledWith(
+          expect.anything(),
+          12,
+          1,
+        );
+        expect(mockEventBus.publish).toHaveBeenCalledWith(
+          'payment.refunded',
+          expect.objectContaining({ orderId: 7 }),
+        );
+      });
+
+      it('shipped/delivered/cancelled order: still marks REFUNDED but releases nothing', async () => {
+        prisma.order.updateMany
+          .mockResolvedValueOnce({ count: 0 }) // held-reserve guard misses
+          .mockResolvedValueOnce({ count: 1 }); // plain transition wins
+
+        await service.handleWebhook(rawBody, signature);
+
+        expect(prisma.order.updateMany).toHaveBeenCalledTimes(2);
+        expect(prisma.order.updateMany).toHaveBeenLastCalledWith({
+          where: { id: 7, paymentStatus: { not: 'REFUNDED' } },
+          data: REFUNDED,
+        });
+        expect(prisma.orderItem.findMany).not.toHaveBeenCalled();
+        expect(mockInventoryService.release).not.toHaveBeenCalled();
+        expect(mockEventBus.publish).toHaveBeenCalledWith(
+          'payment.refunded',
+          expect.anything(),
+        );
+      });
+
+      it('webhook replay (already REFUNDED): no release and no side effects', async () => {
+        prisma.order.updateMany.mockResolvedValue({ count: 0 });
+
+        await service.handleWebhook(rawBody, signature);
+
+        expect(mockInventoryService.release).not.toHaveBeenCalled();
+        expect(prisma.paymentReconciliation.updateMany).not.toHaveBeenCalled();
+        expect(mockEventBus.publish).not.toHaveBeenCalled();
+        expect(mockLoyaltyService.clawbackPoints).not.toHaveBeenCalled();
+      });
     });
 
     it('throws BadRequestException when Stripe signature verification fails', async () => {

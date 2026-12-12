@@ -9,9 +9,16 @@ import { WebhooksModule } from '../webhooks/webhooks.module';
 import { WalletModule } from '../wallet/wallet.module';
 import { InvoicesModule } from '../invoices/invoices.module';
 import { LoyaltyModule } from '../loyalty/loyalty.module';
+import { InventoryModule } from '../inventory/inventory.module';
 
 @Module({
-  imports: [WebhooksModule, WalletModule, InvoicesModule, LoyaltyModule],
+  imports: [
+    WebhooksModule,
+    WalletModule,
+    InvoicesModule,
+    LoyaltyModule,
+    InventoryModule,
+  ],
   controllers: [PaymentsController],
   providers: [PaymentsService, RefundRetryService],
 })
