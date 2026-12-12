@@ -430,7 +430,7 @@ frontend:typecheck:
     # fails to resolve them.
     - npm install --no-audit --no-fund --silent
   script:
-    - cd frontend && npx tsc --noEmit
+    - cd frontend && npx tsc --noEmit && cd ..
     # Test files are excluded from the build tsconfig (so `next build` / Docker
     # don't need jest-axe etc.); type-check them separately here.
     - cd frontend && npx tsc -p tsconfig.tests.json --noEmit
@@ -524,8 +524,8 @@ frontend:bundle:
     - cd frontend && npm ci --prefer-offline --silent && cd ..
   script:
     # bundle:check runs `next build` internally — heaviest of the three.
-    - cd frontend && npm run bundle:check
-    - cd frontend && npm run hydration:check
+    - cd frontend && npm run bundle:check && cd ..
+    - cd frontend && npm run hydration:check && cd ..
     - cd frontend && npm run plugin-memory:check
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
