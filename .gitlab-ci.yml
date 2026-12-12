@@ -332,7 +332,7 @@ integration:
     # informational.
     - |
       cd test && npx jest \
-        --runInBand \
+        --maxWorkers=1 \
         --forceExit \
         --ci \
         --coverage \

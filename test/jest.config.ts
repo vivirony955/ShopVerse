@@ -89,6 +89,12 @@ const config: Config = {
     },
   },
   testTimeout: 30000,
+  // Heap grows ~100 MB per spec file (2.7 GB after 46 files) and is never
+  // released, which crashed CI on Node 20 (GitHub: FatalProcessOutOfMemory,
+  // GitLab: V8 "Check failed" abort) after ~30 files. Recycle the worker once
+  // it exceeds 1 GB. Only effective with workers — run with --maxWorkers=1
+  // (still one file at a time), NOT --runInBand, which ignores this option.
+  workerIdleMemoryLimit: '1GB',
   reporters: [
     'default',
     ['jest-junit', {
