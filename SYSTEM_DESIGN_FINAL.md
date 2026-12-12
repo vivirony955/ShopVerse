@@ -88,7 +88,7 @@ These invariants MUST hold at all times. Each has a DB constraint OR a nightly v
 | # | Invariant | Enforcement |
 |---|---|---|
 | I-1 | `∑(WarehouseInventory.stock) + ∑(WarehouseInventory.reserved) == Variant.stockCache` per variant | write-through cache + nightly validator |
-| I-2 | `∑(WarehouseInventory.reserved)` per variant == `∑(OrderItem.qty WHERE Order.status ∈ {PLACED,CONFIRMED,PACKED,SHIPPED})` | validator cron + alert |
+| I-2 | `∑(WarehouseInventory.reserved)` per variant == `∑(OrderItem.qty WHERE Order.status ∈ {PLACED,CONFIRMED,PACKED,SHIPPED})` — **implemented enum:** `{PENDING,CONFIRMED,PROCESSING,CANCELLING}`; SHIPPED excluded because reserve is committed on ship (§9.4 R-001) | validator cron + alert |
 | I-3 | `∑(WalletTransaction.signedAmount WHERE userId=U) == Wallet.balance` | DB trigger + daily trial balance |
 | I-4 | `∑(LedgerEntry.debit) - ∑(LedgerEntry.credit) == 0` across all accounts | daily trial balance |
 | I-5 | `Order.total == ∑(OrderItem.price*qty) - discountAllocated + shipping + tax - walletUsed - loyaltyUsed` | DB check constraint |
