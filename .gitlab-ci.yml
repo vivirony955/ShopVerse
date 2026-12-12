@@ -211,23 +211,22 @@ unit:
       paths:
         - packages/sdk/node_modules/
       policy: pull-push
+    # GitLab allows at most 4 caches per job (5 made the whole file invalid:
+    # "jobs:unit:caches config no more than 4 caches can be created").
+    # cli + scaffolder share one entry; a key may hash up to 2 lock files.
     - key:
         files:
           - packages/cli/package-lock.json
+          - packages/create-shopverse-plugin/package-lock.json
       paths:
         - packages/cli/node_modules/
+        - packages/create-shopverse-plugin/node_modules/
       policy: pull-push
     - key:
         files:
           - packages/eslint-plugin-shopverse/package-lock.json
       paths:
         - packages/eslint-plugin-shopverse/node_modules/
-      policy: pull-push
-    - key:
-        files:
-          - packages/create-shopverse-plugin/package-lock.json
-      paths:
-        - packages/create-shopverse-plugin/node_modules/
       policy: pull-push
   before_script:
     # Shared: build packages/sdk + install backend deps.
@@ -333,7 +332,7 @@ integration:
     # informational.
     - |
       cd test && npx jest \
-        --runInBand \
+        --maxWorkers=1 \
         --forceExit \
         --ci \
         --coverage \
@@ -431,7 +430,7 @@ frontend:typecheck:
     # fails to resolve them.
     - npm install --no-audit --no-fund --silent
   script:
-    - cd frontend && npx tsc --noEmit
+    - cd frontend && npx tsc --noEmit && cd ..
     # Test files are excluded from the build tsconfig (so `next build` / Docker
     # don't need jest-axe etc.); type-check them separately here.
     - cd frontend && npx tsc -p tsconfig.tests.json --noEmit
@@ -525,8 +524,8 @@ frontend:bundle:
     - cd frontend && npm ci --prefer-offline --silent && cd ..
   script:
     # bundle:check runs `next build` internally — heaviest of the three.
-    - cd frontend && npm run bundle:check
-    - cd frontend && npm run hydration:check
+    - cd frontend && npm run bundle:check && cd ..
+    - cd frontend && npm run hydration:check && cd ..
     - cd frontend && npm run plugin-memory:check
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -609,7 +608,9 @@ e2e:stack:
     # Smoke test
     - curl -fsS "http://${STACK_HOST}:3001/api/health" | tee /tmp/health.json
     - grep -q '"status":"ok"' /tmp/health.json
-    - curl -fsSI "http://${STACK_HOST}:3000" | head -1 | grep -q '200'
+    # Read only the status code: `curl -I | head -1` broke under pipefail
+    # (head closes the pipe early → curl exit 23 → job fails on a 200).
+    - test "$(curl -sS -o /dev/null -w '%{http_code}' "http://${STACK_HOST}:3000")" = "200"
     # Idempotent seed re-run — proves upserts don't double-create.
     - docker compose -f docker-compose.ci.yml exec -T backend sh -c "cd backend && node dist/src/prisma/seed.js"
     - docker compose -f docker-compose.ci.yml exec -T backend sh -c "cd backend && node dist/src/prisma/e2e-seed.js"
