@@ -608,7 +608,9 @@ e2e:stack:
     # Smoke test
     - curl -fsS "http://${STACK_HOST}:3001/api/health" | tee /tmp/health.json
     - grep -q '"status":"ok"' /tmp/health.json
-    - curl -fsSI "http://${STACK_HOST}:3000" | head -1 | grep -q '200'
+    # Read only the status code: `curl -I | head -1` broke under pipefail
+    # (head closes the pipe early → curl exit 23 → job fails on a 200).
+    - test "$(curl -sS -o /dev/null -w '%{http_code}' "http://${STACK_HOST}:3000")" = "200"
     # Idempotent seed re-run — proves upserts don't double-create.
     - docker compose -f docker-compose.ci.yml exec -T backend sh -c "cd backend && node dist/src/prisma/seed.js"
     - docker compose -f docker-compose.ci.yml exec -T backend sh -c "cd backend && node dist/src/prisma/e2e-seed.js"
